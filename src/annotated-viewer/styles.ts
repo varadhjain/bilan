@@ -16,6 +16,7 @@ export function getInlineStyles(): string {
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
         font-size: 15px;
         line-height: 1.6;
+        overflow-wrap: anywhere;
         color: #24292e;
         background: #ffffff;
         padding: 1rem;
@@ -285,7 +286,9 @@ export function getInlineStyles(): string {
         border-bottom: 1px solid #d0d7de;
         display: flex;
         justify-content: space-between;
-        align-items: center;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 0.25rem 0.75rem;
       }
 
       .message-role {
