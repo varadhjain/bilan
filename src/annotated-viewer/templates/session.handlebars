@@ -86,15 +86,21 @@
 
     function updateCodeScrollHints() {
       document.querySelectorAll('pre').forEach(block => {
-        block.classList.remove('has-overflow');
-        if (block.scrollWidth > block.clientWidth + 1) {
-          block.classList.add('has-overflow');
+        const overflow = block.scrollWidth > block.clientWidth + 1;
+        block.classList.toggle('has-overflow', overflow);
+        if (overflow) {
+          block.tabIndex = 0;
+          block.setAttribute('aria-label', 'Code block. Use the arrow keys to scroll.');
+        } else {
+          block.removeAttribute('tabindex');
+          block.removeAttribute('aria-label');
         }
       });
     }
 
     updateCodeScrollHints();
     window.addEventListener('resize', updateCodeScrollHints);
+    document.addEventListener('toggle', updateCodeScrollHints, true);
 
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
