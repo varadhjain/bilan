@@ -52,6 +52,5 @@ output/
 !CLAUDE.md
 !SETUP.md
 !SECURITY.md
-!CHANGELOG.md
 !docs/**/*.md
 annotations-output.json
