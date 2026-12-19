@@ -2,10 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { reviewWithJev } from './jev';
 import { loadCohorts, type Observation } from './sessions';
 import { reactionPatterns } from './turns';
 
-export const reviewUsage = 'Usage: bilan [review] [--project PATH] [--model SOURCE/MODEL] [--since 30d] [--keep FINDING]';
+export const reviewUsage = 'Usage: bilan [review] [--project PATH] [--model SOURCE/MODEL] [--since 30d] [--local] [--keep FINDING]';
 export const learningsUsage = 'Usage: bilan learnings [QUERY] [--project PATH] [--model SOURCE/MODEL]';
 
 interface Citation {
@@ -22,6 +23,12 @@ interface Finding {
   evidence: Citation[];
   count: number;
 }
+
+const jevFinding = {
+  id: 'reported-failure',
+  title: 'You reported that a behavior failed after the agent said it worked',
+  suggestion: 'Ask the agent to exercise the requested behavior and include the observed result before calling it fixed.',
+};
 
 const verification = /\b(?:(?:actually |live |end.to.end )?(?:test|verify|validate|check) (?:it|that|this|the (?:actual|real|live|installed|deployed)\b)|(?:actual|real|live|end.to.end) (?:test|check|verification))\b/i;
 const reportedDone = /\b(?:fixed|implemented|shipped|installed|deployed|tests passed|done|updated|merged)\b/i;
@@ -63,38 +70,39 @@ function parse(args: string[], mode: 'review' | 'learnings') {
   let days = 30;
   let model: string | undefined;
   let keep: string | undefined;
+  let local = false;
   const words: string[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (mode === 'learnings' && !flag.startsWith('-')) { words.push(flag); continue; }
-    const value = args[++i];
-    if (!value || value.startsWith('--') || seen.has(flag)) throw new Error(usage);
+    if (seen.has(flag)) throw new Error(usage);
     seen.add(flag);
+    if (flag === '--local' && mode === 'review') { local = true; continue; }
+    const value = args[++i];
+    if (!value || value.startsWith('--')) throw new Error(usage);
     if (flag === '--project') project = value;
     else if (flag === '--model') model = value;
     else if (flag === '--since' && mode === 'review' && /^[1-9]\d{0,2}d$/.test(value)) days = Number(value.slice(0, -1));
     else if (flag === '--keep' && mode === 'review') keep = value;
     else throw new Error(usage);
   }
-  return { project: resolve(project), days, model, keep, query: words.join(' ').toLowerCase() };
+  return { project: resolve(project), days, model, keep, local, query: words.join(' ').toLowerCase() };
 }
 
-function findLearnings(turns: Observation[]): Finding[] {
-  return rules.flatMap(({ id, title, suggestion, match }) => {
-    const matches = turns.filter(match).sort((a, b) => b.started - a.started);
-    if (matches.length < 2) return [];
-    const distinct = new Set<string>();
-    const samples = matches.filter(turn => {
-      if (distinct.has(turn.file)) return false;
-      distinct.add(turn.file);
-      return true;
-    });
-    const evidence = [...samples, ...matches.filter(turn => !samples.includes(turn))].slice(0, 3).map(turn => ({
-      file: turn.file, turn: turn.line, answer: turn.answer?.line, followup: turn.followup?.line,
-    }));
-    return [{ id, title, suggestion, evidence, count: matches.length }];
+function recurringFinding(rule: Pick<Finding, 'id' | 'title' | 'suggestion'>, matches: Observation[]): Finding[] {
+  if (matches.length < 2) return [];
+  matches.sort((a, b) => b.started - a.started);
+  const distinct = new Set<string>();
+  const samples = matches.filter(turn => {
+    if (distinct.has(turn.file)) return false;
+    distinct.add(turn.file);
+    return true;
   });
+  const evidence = [...samples, ...matches.filter(turn => !samples.includes(turn))].slice(0, 3).map(turn => ({
+    file: turn.file, turn: turn.line, answer: turn.answer?.line, followup: turn.followup?.line,
+  }));
+  return [{ id: rule.id, title: rule.title, suggestion: rule.suggestion, evidence, count: matches.length }];
 }
 
 function show(finding: Finding) {
@@ -128,7 +136,7 @@ async function keepFinding(project: string, model: string, finding: Finding) {
 }
 
 export async function review(args: string[]) {
-  const { project, days, model, keep } = parse(args, 'review');
+  const { project, days, model, keep, local } = parse(args, 'review');
   const { cohorts, ordered, duplicates, unattributed, conflictingFollowups, unreadable } = await loadCohorts(project, days);
   const selected = model ?? ordered[0]?.[0];
   const turns = selected ? cohorts.get(selected) : undefined;
@@ -138,7 +146,20 @@ export async function review(args: string[]) {
     console.log(`No model-attributed turns found${description} for this working directory.`);
     return;
   }
-  const findings = findLearnings(turns);
+  const findings = rules.flatMap(rule => recurringFinding(rule, turns.filter(rule.match)));
+  const jevProject = process.env.BILAN_JEV_PROJECT?.trim();
+  const jevKey = process.env.BILAN_TYPESAFE_API_KEY?.trim();
+  if (!local && (!keep || keep === jevFinding.id)) {
+    if (jevProject && resolve(jevProject) === project && jevKey) {
+      const result = await reviewWithJev(turns, jevKey);
+      findings.push(...recurringFinding(jevFinding, result.matches));
+      const cost = (result.inputTokens * 0.042 / 1_000_000).toFixed(6);
+      console.log(`Jev reviewed ${result.reviewed}/${result.eligible} eligible exchanges · ${result.inputTokens} input, ${result.outputTokens} output tokens · estimated $${cost} for reported usage.`);
+      if (result.failure) console.error(`Jev stopped early (${result.failure}). Usage for the last request may be incomplete.`);
+    } else {
+      console.log('Jev needs BILAN_JEV_PROJECT set to this project and a BILAN_TYPESAFE_API_KEY. Using local rules.');
+    }
+  }
   if (keep) {
     const finding = findings.find(candidate => candidate.id === keep);
     if (!finding) throw new Error(`Finding ${JSON.stringify(keep)} is unavailable in this review window.`);
@@ -152,9 +173,8 @@ export async function review(args: string[]) {
     console.log(`Across the project, excluded ${unattributed} turns without a clear model, ${conflictingFollowups} conflicting follow-ups, and ${unreadable} unreadable files.`);
   }
   for (const finding of findings) show(finding);
-  if (!findings.length) console.log('No recurring signals matched the local rules in this window.');
+  if (!findings.length) console.log('No recurring findings in this window.');
   else console.log('\nKeep a finding with bilan review --keep FINDING using the same project, model, and window.');
-  console.log('Findings are based on recorded interruptions and explicit language in the exchange.');
 }
 
 export async function learnings(args: string[]) {
