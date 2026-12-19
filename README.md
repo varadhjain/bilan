@@ -24,6 +24,16 @@ references and suggests one thing to try for each finding. An explicit
 `--keep FINDING` saves the finding you reviewed with its evidence in
 `~/.bilan/learnings`. Saved evidence references the original logs.
 
+Review uses Jev by default for the exact project selected in `BILAN_JEV_PROJECT`
+when a dedicated `BILAN_TYPESAFE_API_KEY` is available in the environment. Set
+the project to an absolute path whose transcripts you approve for TypeSafe.
+Bilan sends up to 50 recent, complete request–reply–follow-up exchanges per
+review, with pattern-based redaction. The provider receives the selected text.
+File and line references stay local. Bilan flags a case when Jev separately
+judges that the agent claimed the behavior worked and the user observed it fail.
+Use `bilan review --local` for a local-only review. Projects without Jev
+configuration run the local rules.
+
 Both commands read Claude Code and Codex logs locally, deduplicate copied turns,
 and filter to the exact session working directory. Use `--project PATH` to select a
 different workspace. Comparison shows correction, repeat-failure and undo phrases,

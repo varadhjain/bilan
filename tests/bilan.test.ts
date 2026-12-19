@@ -2,10 +2,75 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { review } from '../src/bilan/review';
+import * as sessions from '../src/bilan/sessions';
 import { readTurns } from '../src/bilan/turns';
 
 const cwd = '/example/project';
 const timestamp = (seconds: number) => new Date(1_720_000_000_000 + seconds * 1000).toISOString();
+
+test('review defaults to bounded Jev for the configured project and requires both decisions', async () => {
+  const turns: sessions.Observation[] = Array.from({ length: 51 }, (_, i) => ({
+    cwd, source: 'codex', status: 'completed', started: i, line: i + 1,
+    file: `/private/session-${i}.jsonl`, prompt: 'Fix the filter for example@example.com.',
+    answer: { line: 70, text: 'It is fixed.' },
+    followup: { line: 71, text: 'The filter disappeared on restart.' },
+  }));
+  const model = 'codex/model-a';
+  jest.spyOn(sessions, 'loadCohorts').mockResolvedValue({
+    cohorts: new Map([[model, turns]]), ordered: [[model, turns]],
+    duplicates: 0, unattributed: 0, conflictingFollowups: 0, unreadable: 0,
+  });
+  const fetchMock = jest.spyOn(globalThis, 'fetch');
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const env = process.env;
+  process.env = { ...env, BILAN_JEV_PROJECT: cwd, BILAN_TYPESAFE_API_KEY: 'test-key' };
+  const run = (...flags: string[]) => review(['--project', cwd, ...flags]);
+  const answer = (claim: number, failure: number) => Response.json({
+    answers: {
+      claimed_success: { type: 'noul', noul: claim },
+      observed_failure: { type: 'noul', noul: failure },
+    },
+    usage: { input_tokens: 10, output_tokens: 2 },
+  });
+  try {
+    fetchMock.mockImplementation(async () => answer(0.95, 0.50));
+    fetchMock.mockResolvedValueOnce(answer(0.05, 0.97));
+    fetchMock.mockResolvedValueOnce(answer(0.9, 0.9));
+    fetchMock.mockResolvedValueOnce(answer(0.9, 0.9));
+    await run();
+    expect(fetchMock).toHaveBeenCalledTimes(50);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.typesafe.ai/v1/systemone');
+    const payload = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(Object.keys(payload.questions)).toEqual(['claimed_success', 'observed_failure']);
+    expect(payload.state.request).toContain('[REDACTED_EMAIL]');
+    expect(JSON.stringify(payload)).not.toMatch(/example@example.com|session-50|\/example\/project/);
+    const output = log.mock.calls.flat().join('\n');
+    expect(output).toContain('Jev reviewed 50/51 eligible exchanges');
+    expect(output).toMatch(/\[reported-failure\].*2 distinct turns/);
+    expect(output).toContain('session-49.jsonl');
+    expect(output).not.toContain('session-50.jsonl');
+
+    fetchMock.mockClear();
+    await run('--local');
+    process.env.BILAN_JEV_PROJECT = '/example/other';
+    await run();
+    process.env.BILAN_JEV_PROJECT = cwd;
+    delete process.env.BILAN_TYPESAFE_API_KEY;
+    await run();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    process.env.BILAN_TYPESAFE_API_KEY = 'test-key';
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    await run();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('429'));
+  } finally {
+    process.env = env;
+    jest.restoreAllMocks();
+  }
+});
 
 function codexEvent(type: string, turn_id: string, seconds: number, fields = {}) {
   return { type: 'event_msg', timestamp: timestamp(seconds), payload: { type, turn_id, ...fields } };
