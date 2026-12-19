@@ -93,11 +93,14 @@ run_step() {
   shift
   echo "" | tee -a "$RUN_LOG"
   echo "---- $label ----" | tee -a "$RUN_LOG"
+  local log_start reason
+  log_start="$(wc -c < "$RUN_LOG")"
   if "$@" 2>&1 | tee -a "$RUN_LOG"; then
     return 0
   else
     echo "[!] $label exited non-zero (continuing)" | tee -a "$RUN_LOG"
-    FAILED_STEPS+=("$label")
+    reason="$(tail -c "+$((log_start + 1))" "$RUN_LOG" | sed -n 's/^❌ Error: //p' | tail -1 | cut -c1-200)"
+    FAILED_STEPS+=("$label${reason:+: $reason}")
     return 0
   fi
 }

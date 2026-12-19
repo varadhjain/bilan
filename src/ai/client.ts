@@ -183,7 +183,13 @@ export class OpenAIClient {
     };
     let attempt: ObsAttempt;
     try { attempt = await beginAttempt(params, this.traceId); }
-    catch { throw new Error('model_preflight_unavailable'); }
+    catch (error: unknown) {
+      // Only fixed local codes are surfaced, never arbitrary error text.
+      const detail = error as NodeJS.ErrnoException;
+      const reason = /^model_[a-z_]+$/.test(detail?.message ?? '') ? detail.message
+        : /^E[A-Z0-9]+$/.test(detail?.code ?? '') ? detail.code : 'unknown';
+      throw new Error(`model_preflight_unavailable: ${reason}`);
+    }
     let response: any;
     try {
       const client = await this.getOpenAIClient();

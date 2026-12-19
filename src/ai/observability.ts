@@ -96,7 +96,7 @@ function record(attempt: ObsAttempt, phase: 'intent' | 'attempt' | 'outcome', re
 }
 export function reservationFor(request: Record<string, unknown>): number {
   const maximum = request.max_completion_tokens;
-  if (request.model !== MODEL || request.service_tier !== 'default' || !Number.isSafeInteger(maximum) || (maximum as number) < 1 || (maximum as number) > 8192 || request.tools || request.stream || request.modalities) throw new Error('model_request_unsupported');
+  if (request.model !== MODEL || request.service_tier !== 'default' || !Number.isSafeInteger(maximum) || (maximum as number) < 1 || (maximum as number) > 16_000 || request.tools || request.stream || request.modalities) throw new Error('model_request_unsupported');
   const bytes = Buffer.byteLength(JSON.stringify(request), 'utf8');
   if (bytes > 256_000) throw new Error('model_input_bound_exceeded');
   // Byte-based token upper bound plus framing margin; worst cache-write and
